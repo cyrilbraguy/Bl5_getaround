@@ -31,3 +31,9 @@ classes. En mode indépendant, le taux et le nombre globaux sont calculés sur
 l'ensemble des locations, mais il n'y a pas de seuil global unique. Les taux
 sont calculés parmi les retards renseignés ; les égalités au seuil peuvent
 empêcher d'obtenir exactement un taux demandé.
+
+L'impact sur le chiffre d'affaires est une estimation : les retards positifs
+sont valorisés au prorata du prix journalier. Le CA potentiellement perdu
+valorise de même le temps bloqué par le seuil après chaque location terminée ;
+un seuil négatif est ramené à zéro. Les locations sans prix sont exclues de
+ces calculs, et la correspondance de prix reste une hypothèse de travail.
