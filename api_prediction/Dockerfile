@@ -10,9 +10,8 @@ RUN pip install -r requirements.txt
 
 
 COPY API_getaround_predict.py app.py
-COPY .env .
 
-EXPOSE 8000
+
 # # Copy all local files to /home/user/app with "user" as owner of these files
 # # Always use --chown=user when using HUGGINGFACE to avoid permission errors
 # COPY --chown=user . $HOME/app

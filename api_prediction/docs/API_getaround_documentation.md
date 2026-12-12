@@ -106,6 +106,9 @@ Réponse (valeurs d'exemple) :
 
 #### Exemple d'appel avec curl
 
+Dans Swagger, le menu des exemples de `POST /predict` permet aussi de
+sélectionner une requête contenant une ou trois voitures.
+
 ```bash
 curl -X POST http://localhost:8000/predict \
   -H "Content-Type: application/json" \
