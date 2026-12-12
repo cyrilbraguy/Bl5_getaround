@@ -105,11 +105,25 @@ def calcule_nombre_retards(sub_delays,thresholds):
 
 def affiche_retards(sub_delays, thresholds):
     seuils = _valeurs_par_classe(thresholds)
+    sub_delays = sub_delays.loc[
+        sub_delays["checkin_type"].isin(CLASSES),
+        ["checkin_type", "delay_at_checkout_in_minutes"],
+    ].copy()
+    sub_delays["delay_at_checkout_in_minutes"] = pd.to_numeric(
+        sub_delays["delay_at_checkout_in_minutes"], errors="raise"
+    )
     fig = px.histogram(
         sub_delays, x="delay_at_checkout_in_minutes", color="checkin_type",
         title="Retards de restitution par type de check-in",
         labels={"delay_at_checkout_in_minutes": "Retard (minutes)", "checkin_type": "Check-in"},
-        opacity=0.5, barmode="overlay", log_y=True,
+        color_discrete_map={"mobile": "#3674B5", "connect": "#D65353"},
+        opacity=0.6, barmode="overlay", log_y=True,
+    )
+    fig.update_xaxes(range=[-2000, 5000])
+    fig.update_layout(
+        uirevision="retards",
+        legend=dict(orientation="h", x=0, xanchor="left", y=1.02, yanchor="bottom", title_text=""),
+        margin=dict(t=150),
     )
     for trace in fig.data:
         if trace.name not in seuils.index:
@@ -121,8 +135,45 @@ def affiche_retards(sub_delays, thresholds):
         fig.add_vline(x=seuils[classe], line_color=trace.marker.color, line_dash="dash")
         if pd.notna(moyenne):
             fig.add_vline(x=moyenne, line_color=trace.marker.color, line_dash="dot")
-            trace.name = f"{classe} : moyenne {format_duration(moyenne)}, seuil {format_duration(seuils[classe])}"
+            trace.name = f"{classe} : moy. {format_duration(moyenne)}, seuil {format_duration(seuils[classe])}"
     return fig
+
+def afficher_graphique_retards(delays, thresholds):
+    fig = affiche_retards(delays, thresholds)
+    post_script = """
+    const graph = document.getElementById('{plot_id}');
+    const storageKey = "getaround_retards_zoom";
+    try {
+        const zoom = JSON.parse(sessionStorage.getItem(storageKey));
+        if (zoom) {
+            Plotly.relayout(graph, {"xaxis.range": zoom.x, "yaxis.range": zoom.y});
+        }
+    } catch (error) {
+        console.warn("Impossible de restaurer le zoom :", error);
+    }
+    graph.on("plotly_relayout", () => {
+        try {
+            sessionStorage.setItem(storageKey, JSON.stringify({
+                x: graph._fullLayout.xaxis.range,
+                y: graph._fullLayout.yaxis.range
+            }));
+        } catch (error) {
+            console.warn("Impossible de conserver le zoom :", error);
+        }
+    });
+    """
+    st.iframe(
+        fig.to_html(
+            full_html=False,
+            include_plotlyjs=True,
+            post_script=post_script,
+            config={
+                "displaylogo": False,
+                "modeBarButtonsToRemove": ["sendDataToCloud", "sendChartToCloud", "select2d", "lasso2d"],
+            },
+        ),
+        height=500,
+    )
 
 def join_pricing(df_delays, df_pricing, mapping):
     pricing = df_pricing["rental_price_per_day"].rename_axis("pricing_idx").reset_index()
@@ -137,6 +188,7 @@ def join_pricing(df_delays, df_pricing, mapping):
     return jointure
 
 def calcul_retard_ca_part(jointure, thresholds):
+    """ calcul le montant total de CA généré par les retards pour chaque type de check-in """
     seuils = _valeurs_par_classe(thresholds)
     jointure_sub = jointure[jointure['state'] == 'ended']
     df_retards = jointure_sub[
@@ -146,6 +198,14 @@ def calcul_retard_ca_part(jointure, thresholds):
     retard_ca_part = (df_retards['delay_at_checkout_in_minutes'] * df_retards['rental_price_per_day'] / (24 * 60)).sum()
     return retard_ca_part
 
+def calcul_ca_perdu(jointure, thresholds):
+    """Estime le CA du temps bloqué après chaque location terminée."""
+    seuils = _valeurs_par_classe(thresholds).clip(lower=0)
+    locations = jointure.loc[
+        jointure["state"].eq("ended") & jointure["checkin_type"].isin(CLASSES)
+    ]
+    minutes_bloquees = locations["checkin_type"].map(seuils)
+    return (minutes_bloquees * locations["rental_price_per_day"] / (24 * 60)).sum()
 
 @st.cache_data
 def load_data(data_dir):
@@ -233,7 +293,7 @@ def _afficher_ligne(delays, classe, nombre, disabled, global_actif):
             )
 
 
-def afficher_analyse(delays):
+def afficher_analyse(delays, jointure):
     delays = delays.loc[delays["state"].eq("ended") & delays["checkin_type"].isin(CLASSES)].copy()
     _initialiser_seuils(delays)
     st.title("Getaround : analyse des retards")
@@ -255,13 +315,30 @@ def afficher_analyse(delays):
             "après chaque modification ; les égalités peuvent modifier le taux demandé. "
             "En réactivant Global, le dernier seuil global est réappliqué."
         )
+        st.subheader("Impact sur chiffre d'affaires")
+        locations = jointure.loc[
+            jointure["state"].eq("ended") & jointure["checkin_type"].isin(CLASSES)
+        ]
+        if locations["rental_price_per_day"].notna().any():
+            ca_retards = calcul_retard_ca_part(locations, 0)
+            ca_perdu = calcul_ca_perdu(locations, seuils)
+            st.metric("Chiffre d'affaires des retards", f"{ca_retards:,.2f} €".replace(",", " "))
+            st.metric("CA potentiellement perdu", f"{ca_perdu:,.2f} €".replace(",", " "))
+            st.caption(
+                "Estimation : durée × prix journalier / 1 440. La perte valorise le temps "
+                "bloqué après chaque location terminée, avec un seuil négatif ramené à zéro ; "
+                "elle ne correspond pas à une perte réellement observée. La correspondance "
+                "entre voitures et tarifs est indicative."
+            )
+        else:
+            st.warning("Impact indisponible : aucun prix associé aux locations terminées.")
     taux = find_default_rate(delays, seuils)
     thresholds = pd.DataFrame(
         {"threshold": seuils, "percentile": [1 - taux[classe] for classe in CLASSES]},
         index=pd.Index(CLASSES, name="checkin_type"),
     )
     with droite:
-        st.plotly_chart(affiche_retards(delays, thresholds))
+        afficher_graphique_retards(delays, thresholds)
         st.caption("Lignes pointillées : seuils ; lignes en pointillés fins : moyennes.")
         precedentes = delays.dropna(subset=["previous_ended_rental_id", "time_delta_with_previous_rental_in_minutes"])
         st.subheader("Comparaison avec les locations précédentes")
@@ -326,10 +403,10 @@ def main():
         st.stop()
     analyse, prediction = st.tabs(["Analyse des retards", "Prédictions de prix"])
     with analyse:
-        non_associees = int(jointure["_merge"].ne("both").sum())
+        non_associees = int(jointure["rental_price_per_day"].isna().sum())
         if non_associees:
-            st.warning(f"{non_associees} locations n'ont pas de prix associé.")
-        afficher_analyse(delays)
+            st.warning(f"{non_associees} locations n'ont pas de prix associé et sont exclues des calculs de CA.")
+        afficher_analyse(delays, jointure)
     with prediction:
         afficher_prediction(pricing, api_url)
 
