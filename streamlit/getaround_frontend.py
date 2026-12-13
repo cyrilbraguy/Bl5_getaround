@@ -19,6 +19,9 @@ FEATURES = [
     "has_getaround_connect", "has_speed_regulator", "winter_tires",
 ]
 CLASSES = ("mobile", "connect")
+AFFICHAGE = ("connect", "mobile")  # ordre d'affichage dans l'interface
+COULEURS = {"mobile": "blue", "connect": "red"}
+ORDRE_TRACES = ["mobile", "connect"]  # connect est tracé en dernier, donc devant ; la légende est inversée
 
 
 
@@ -112,37 +115,97 @@ def affiche_retards(sub_delays, thresholds):
     sub_delays["delay_at_checkout_in_minutes"] = pd.to_numeric(
         sub_delays["delay_at_checkout_in_minutes"], errors="raise"
     )
+    moyenne_globale = sub_delays["delay_at_checkout_in_minutes"].mean()
     fig = px.histogram(
         sub_delays, x="delay_at_checkout_in_minutes", color="checkin_type",
-        title="Retards de restitution par type de check-in",
+        title=(f"Retards de restitution des véhicules terminés<br>"
+               f"Moyenne globale : {format_duration(moyenne_globale)}"),
         labels={"delay_at_checkout_in_minutes": "Retard (minutes)", "checkin_type": "Check-in"},
-        color_discrete_map={"mobile": "#3674B5", "connect": "#D65353"},
-        opacity=0.6, barmode="overlay", log_y=True,
+        color_discrete_map=COULEURS, category_orders={"checkin_type": ORDRE_TRACES},
+        opacity=0.5, barmode="overlay", range_x=[-400, 720], nbins=400,
     )
-    fig.update_xaxes(range=[-2000, 5000])
-    fig.update_layout(
-        uirevision="retards",
-        legend=dict(orientation="h", x=0, xanchor="left", y=1.02, yanchor="bottom", title_text=""),
-        margin=dict(t=150),
-    )
+    fig.update_traces(xbins=dict(size=10))
     for trace in fig.data:
-        if trace.name not in seuils.index:
-            continue
         classe = trace.name
         moyenne = sub_delays.loc[
             sub_delays["checkin_type"] == classe, "delay_at_checkout_in_minutes"
         ].mean()
+        fig.add_vline(x=moyenne, line_color=trace.marker.color)
         fig.add_vline(x=seuils[classe], line_color=trace.marker.color, line_dash="dash")
-        if pd.notna(moyenne):
-            fig.add_vline(x=moyenne, line_color=trace.marker.color, line_dash="dot")
-            trace.name = f"{classe} : moy. {format_duration(moyenne)}, seuil {format_duration(seuils[classe])}"
+        trace.name = f"{classe} (moyenne : {format_duration(moyenne)}, seuil : {format_duration(seuils[classe])})"
+    return placer_legende_sous_titre(fig)
+
+
+def placer_legende_sous_titre(fig):
+    """Place la légende horizontale entre le titre et le graphique."""
+    fig.update_layout(
+        title=dict(y=0.97, yanchor="top"),
+        legend=dict(orientation="h", x=0, xanchor="left", y=1.0, yanchor="bottom", title_text="",
+                    traceorder="reversed"),
+        margin=dict(t=150),
+    )
     return fig
 
-def afficher_graphique_retards(delays, thresholds):
-    fig = affiche_retards(delays, thresholds)
+
+def _taux_retard_suivant(df):
+    """Taux (%) et nombre de locations suivies avec delay_at_next_checkin > 0, par type de check-in."""
+    suivies = df.dropna(subset=["delay_at_next_checkin_in_minutes"])
+    resultat = {}
+    for classe in CLASSES:
+        retards = suivies.loc[suivies["checkin_type"] == classe, "delay_at_next_checkin_in_minutes"]
+        resultat[classe] = (float((retards > 0).mean() * 100) if len(retards) else 0.0, int((retards > 0).sum()))
+    return resultat
+
+
+def _legende_taux_retard(fig, df):
+    taux = _taux_retard_suivant(df)
+    fig.for_each_trace(
+        lambda t: t.update(name=f"{t.name} (delay > 0 : {taux[t.name][0]:.1f} %, n = {taux[t.name][1]})")
+        if t.name in taux else None
+    )
+    return fig
+
+
+def plot_histo_delay_checkin_next_shifted(df_delays_merged_shifted):
+    fig = px.histogram(
+        df_delays_merged_shifted,
+        x="delay_at_next_checkin_in_minutes",
+        color="checkin_type",
+        color_discrete_map=COULEURS,
+        category_orders={"checkin_type": ORDRE_TRACES},
+        opacity=0.5,
+        barmode="overlay",
+        range_x=[-800, 720],
+        nbins=400,
+        title="Locations suivies par type de checkin<br>"
+              "<sup>delay at next checkin : si positif, la voiture est rendue en retard</sup>",
+    )
+    fig.update_traces(xbins=dict(size=30))
+    return placer_legende_sous_titre(_legende_taux_retard(fig, df_delays_merged_shifted))
+
+
+def plot_histo_deltas_next(df_delays_merged_shifted):
+    fig = px.histogram(
+        df_delays_merged_shifted,
+        x="time_delta_with_next_rental_in_minutes",
+        color="checkin_type",
+        color_discrete_map=COULEURS,
+        category_orders={"checkin_type": ORDRE_TRACES},
+        opacity=0.5,
+        barmode="overlay",
+        range_x=[0, 1000],
+        nbins=400,
+        title="Délais avec la location suivante<br>"
+              "<sup>time delta with next rental : seuil ajouté aux délais inférieurs au threshold</sup>",
+    )
+    fig.update_traces(xbins=dict(size=30))
+    return placer_legende_sous_titre(_legende_taux_retard(fig, df_delays_merged_shifted))
+
+
+def afficher_graphique(fig, cle_zoom, hauteur=500):
     post_script = """
     const graph = document.getElementById('{plot_id}');
-    const storageKey = "getaround_retards_zoom";
+    const storageKey = "getaround_zoom_CLE";
     try {
         const zoom = JSON.parse(sessionStorage.getItem(storageKey));
         if (zoom) {
@@ -161,7 +224,8 @@ def afficher_graphique_retards(delays, thresholds):
             console.warn("Impossible de conserver le zoom :", error);
         }
     });
-    """
+    """.replace("CLE", cle_zoom)
+    fig.update_layout(uirevision=cle_zoom, height=hauteur - 10)
     st.iframe(
         fig.to_html(
             full_html=False,
@@ -172,7 +236,7 @@ def afficher_graphique_retards(delays, thresholds):
                 "modeBarButtonsToRemove": ["sendDataToCloud", "sendChartToCloud", "select2d", "lasso2d"],
             },
         ),
-        height=500,
+        height=hauteur,
     )
 
 def join_pricing(df_delays, df_pricing, mapping):
@@ -188,7 +252,8 @@ def join_pricing(df_delays, df_pricing, mapping):
     return jointure
 
 def calcul_retard_ca_part(jointure, thresholds):
-    """ calcul le montant total de CA généré par les retards pour chaque type de check-in """
+    """ calcul le montant total de CA généré par les retards pour chaque type de check-in
+    pour les retards >0 """
     seuils = _valeurs_par_classe(thresholds)
     jointure_sub = jointure[jointure['state'] == 'ended']
     df_retards = jointure_sub[
@@ -198,14 +263,72 @@ def calcul_retard_ca_part(jointure, thresholds):
     retard_ca_part = (df_retards['delay_at_checkout_in_minutes'] * df_retards['rental_price_per_day'] / (24 * 60)).sum()
     return retard_ca_part
 
-def calcul_ca_perdu(jointure, thresholds):
-    """Estime le CA du temps bloqué après chaque location terminée."""
-    seuils = _valeurs_par_classe(thresholds).clip(lower=0)
-    locations = jointure.loc[
-        jointure["state"].eq("ended") & jointure["checkin_type"].isin(CLASSES)
-    ]
-    minutes_bloquees = locations["checkin_type"].map(seuils)
-    return (minutes_bloquees * locations["rental_price_per_day"] / (24 * 60)).sum()
+def simulate_threshold(df_delays_merged, thresholds):
+    """Ajoute le threshold au delta avec la location suivante lorsque delta < threshold.
+
+    thresholds : nombre commun ou liste de 2 valeurs dans l'ordre [connect, mobile].
+    """
+    if isinstance(thresholds, (int, float)):
+        thresholds = [thresholds, thresholds]
+    elif not isinstance(thresholds, list) or len(thresholds) != 2:
+        raise ValueError("Le threshold doit être un nombre ou une liste de 2 éléments [connect, mobile]")
+    df_temp = df_delays_merged.copy()
+    df_temp["threshold"] = 0.0
+    for checkin_type, threshold in zip(["connect", "mobile"], thresholds):
+        masque = df_temp["checkin_type"] == checkin_type
+        df_type = df_temp.loc[masque].copy()
+        df_type["threshold"] = float(threshold)
+        a_decaler = df_type["time_delta_with_next_rental_in_minutes"] < threshold
+        df_type.loc[a_decaler, "time_delta_with_next_rental_in_minutes"] += threshold
+        df_type["delay_at_next_checkin_in_minutes"] = (
+            df_type["delay_at_checkout_in_minutes"] - df_type["time_delta_with_next_rental_in_minutes"]
+        )
+        df_temp.loc[masque] = df_type
+    return df_temp
+
+
+def nb_locations_impactees(df_delays_merged_shifted_next):
+    return df_delays_merged_shifted_next.loc[
+        df_delays_merged_shifted_next["delay_at_next_checkin_in_minutes"] > 0, "rental_id"
+    ].nunique()
+
+
+def pourcentage_locations_impactees(df_delays_merged_shifted_next):
+    """Retourne le pourcentage et le nombre de locations impactées (delay at next checkin > 0)."""
+    nb_impactees = nb_locations_impactees(df_delays_merged_shifted_next)
+    nb_total = df_delays_merged_shifted_next["rental_id"].nunique()
+    return (nb_impactees / nb_total * 100 if nb_total else 0.0), nb_impactees
+
+
+def impact_threshold_revenu(df_delays_merged_shifted_next, df_delays_merged_next, ca_par_checkin):
+    """Impact du threshold sur le revenu pour les locations suivies, par type de check-in.
+
+    Les locations impactées sont celles dont le delta initial (df_delays_merged_next)
+    est inférieur au threshold ; chacune compte threshold * rental_price / (24 * 60).
+    Les deux dataframes doivent avoir le même index et la colonne rental_price
+    (rental_price_per_day de la voiture). ca_par_checkin : chiffre d'affaires des
+    retards par type de check-in, qui sert de base au pourcentage de CA.
+    """
+    df = df_delays_merged_shifted_next
+    delta_initial = df_delays_merged_next.loc[df.index, "time_delta_with_next_rental_in_minutes"]
+    impactees = df.loc[delta_initial < df["threshold"]]
+    impact = impactees["rental_price"] * impactees["threshold"] / (24 * 60)
+    resultat = pd.DataFrame({
+        "nb": impactees.groupby("checkin_type").size(),
+        "suivies": df.groupby("checkin_type").size(),
+        "impact": impact.groupby(impactees["checkin_type"]).sum(),
+        "ca": pd.Series(ca_par_checkin),
+    }).reindex(list(AFFICHAGE)).fillna(0)
+    resultat.loc["total"] = resultat.sum()
+    resultat["% locations"] = (resultat["nb"] / resultat["suivies"] * 100).where(resultat["suivies"] > 0, 0.0)
+    resultat["% CA"] = (resultat["impact"] / resultat["ca"] * 100).where(resultat["ca"] > 0, 0.0)
+    return resultat[["nb", "% locations", "ca", "impact", "% CA"]]
+
+
+@st.cache_data
+def simuler_threshold(_df_delays_merged, thresholds):
+    """Calcule df_delays_merged_shifted ; seul le tuple de thresholds sert de clé de cache."""
+    return simulate_threshold(_df_delays_merged, list(thresholds))
 
 @st.cache_data
 def load_data(data_dir):
@@ -293,60 +416,140 @@ def _afficher_ligne(delays, classe, nombre, disabled, global_actif):
             )
 
 
+def _initialiser_thresholds():
+    if "th_global_actif" not in st.session_state:
+        st.session_state["th_global_actif"] = True
+        for cle in ("global", *CLASSES):
+            st.session_state[f"th_seuil_{cle}"] = 0
+
+
+def _modifier_threshold():
+    if st.session_state["th_global_actif"]:
+        for classe in CLASSES:
+            st.session_state[f"th_seuil_{classe}"] = st.session_state["th_seuil_global"]
+
+
+def _afficher_ligne_threshold(classe, global_actif):
+    colonnes = st.columns([1.3, 2.9], vertical_alignment="center")
+    with colonnes[0]:
+        if classe == "global":
+            st.checkbox("Global", key="th_global_actif", on_change=_modifier_threshold)
+        else:
+            st.write(classe.capitalize())
+    with colonnes[1]:
+        st.number_input(
+            "Threshold (min)", min_value=0, step=1, key=f"th_seuil_{classe}",
+            disabled=(classe == "global") != global_actif,
+            on_change=_modifier_threshold, label_visibility="collapsed",
+        )
+
+
+def _tableau_taux_retards(df_next_initial, df_next_shifted):
+    """Nombre et % de locations suivies avec delay at next checkin > 0, avant et après threshold."""
+    lignes = []
+    for libelle, classes in (*[(c, [c]) for c in AFFICHAGE], ("total", list(CLASSES))):
+        ligne = {"checkin": libelle}
+        for nom, df in (("avant", df_next_initial), ("après", df_next_shifted)):
+            sous_ensemble = df.loc[df["checkin_type"].isin(classes)]
+            nb = int((sous_ensemble["delay_at_next_checkin_in_minutes"] > 0).sum())
+            ligne[f"nb {nom}"] = nb
+            ligne[f"% {nom}"] = round(nb / len(sous_ensemble) * 100, 2) if len(sous_ensemble) else 0.0
+        lignes.append(ligne)
+    return pd.DataFrame(lignes).set_index("checkin")
+
+
 def afficher_analyse(delays, jointure):
-    delays = delays.loc[delays["state"].eq("ended") & delays["checkin_type"].isin(CLASSES)].copy()
-    _initialiser_seuils(delays)
+    df_merged = delays.assign(rental_price=jointure["rental_price_per_day"].to_numpy())
+    # une ligne par location terminée, sans doublon issu de la jointure sur la location suivante
+    retards = delays.loc[delays["state"].eq("ended") & delays["checkin_type"].isin(CLASSES)]
+    retards = retards.drop_duplicates("rental_id")
+    _initialiser_seuils(retards)
+    _initialiser_thresholds()
     st.title("Getaround : analyse des retards")
     gauche, droite = st.columns([1, 1.3])
     with gauche:
-        st.subheader("Définir le seuil de délai entre locations")
+        st.subheader("Analyse des retards de restitution")
         st.caption("Cochez Global pour appliquer un seuil unique ; décochez pour régler chaque classe.")
         entetes = st.columns([1.3, 1.4, 1, 1.5])
-        for colonne, libelle in zip(entetes, ["Classe", "Fréquence (%)", "Nb retards", "Seuil (min)"]):
+        for colonne, libelle in zip(entetes, ["", "Fréquence retards (%)", "Nb retards", "Seuil délai (min)"]):
             colonne.markdown(f"**{libelle}**")
         seuils = [st.session_state[f"seuil_{classe}"] for classe in CLASSES]
-        n_m, n_c = calcule_nombre_retards(delays, seuils)
+        n_m, n_c = calcule_nombre_retards(retards, seuils)
         global_actif = st.session_state["global_actif"]
-        _afficher_ligne(delays, "global", n_m + n_c, not global_actif, global_actif)
-        _afficher_ligne(delays, "mobile", n_m, global_actif, global_actif)
-        _afficher_ligne(delays, "connect", n_c, global_actif, global_actif)
+        _afficher_ligne(retards, "global", n_m + n_c, not global_actif, global_actif)
+        _afficher_ligne(retards, "connect", n_c, global_actif, global_actif)
+        _afficher_ligne(retards, "mobile", n_m, global_actif, global_actif)
         st.caption(
             "Fréquence observée parmi les retards renseignés. Les valeurs sont recalculées "
             "après chaque modification ; les égalités peuvent modifier le taux demandé. "
             "En réactivant Global, le dernier seuil global est réappliqué."
         )
-        st.subheader("Impact sur chiffre d'affaires")
+
+        st.subheader("Définition du threshold")
+        st.markdown("**Seuil délai (min)** entre deux locations")
+        th_global_actif = st.session_state["th_global_actif"]
+        for classe in ("global", *AFFICHAGE):
+            _afficher_ligne_threshold(classe, th_global_actif)
+        # simulate_threshold attend l'ordre [connect, mobile]
+        thresholds = [st.session_state["th_seuil_connect"], st.session_state["th_seuil_mobile"]]
+        df_delays_merged_shifted = simuler_threshold(df_merged, tuple(thresholds))
+        mask_next = df_delays_merged_shifted["delay_at_next_checkin_in_minutes"].notna()
+        df_delays_merged_shifted_next = df_delays_merged_shifted[mask_next]
+        df_delays_merged_next = df_merged[mask_next]
+        df_merged_initial_next = simuler_threshold(df_merged, (0, 0)).loc[mask_next]
+
+        st.subheader("Taux de retards des restitutions")
+        st.caption("Locations suivies dont la voiture est rendue en retard à l'enregistrement suivant (delay > 0).")
+        st.dataframe(_tableau_taux_retards(df_merged_initial_next, df_delays_merged_shifted_next), width="stretch")
+
+        st.subheader("Locations impactées")
+        lignes = []
+        for libelle, classes in (*[(c, [c]) for c in AFFICHAGE], ("total", list(CLASSES))):
+            sous_ensemble = df_delays_merged_shifted_next.loc[df_delays_merged_shifted_next["checkin_type"].isin(classes)]
+            pourcentage, nb = pourcentage_locations_impactees(sous_ensemble)
+            lignes.append({"checkin": libelle, "locations suivies": sous_ensemble["rental_id"].nunique(),
+                           "impactées": nb, "taux (%)": round(pourcentage, 2)})
+        st.dataframe(pd.DataFrame(lignes).set_index("checkin"), width="stretch")
+
+        st.subheader("Impact sur revenu")
         locations = jointure.loc[
             jointure["state"].eq("ended") & jointure["checkin_type"].isin(CLASSES)
         ]
         if locations["rental_price_per_day"].notna().any():
-            ca_retards = calcul_retard_ca_part(locations, 0)
-            ca_perdu = calcul_ca_perdu(locations, seuils)
-            st.metric("Chiffre d'affaires des retards", f"{ca_retards:,.2f} €".replace(",", " "))
-            st.metric("CA potentiellement perdu", f"{ca_perdu:,.2f} €".replace(",", " "))
+            impact = impact_threshold_revenu(
+                df_delays_merged_shifted_next, df_delays_merged_next,
+                {classe: calcul_retard_ca_part(locations[locations["checkin_type"] == classe], 0) for classe in CLASSES},
+            )
+            st.markdown("**Impact du threshold** (threshold × prix journalier / 1 440, locations suivies dont le délai est inférieur au threshold)")
+            st.dataframe(
+                impact.rename(columns={
+                    "nb": "locations impactées", "% locations": "% des locations suivies",
+                    "ca": "chiffre d'affaires (€)",
+                    "impact": "impact (€)", "% CA": "% du chiffre d'affaires",
+                }).round({"chiffre d'affaires (€)": 2, "impact (€)": 2, "% des locations suivies": 2, "% du chiffre d'affaires": 2}),
+                width="stretch",
+            )
             st.caption(
-                "Estimation : durée × prix journalier / 1 440. La perte valorise le temps "
-                "bloqué après chaque location terminée, avec un seuil négatif ramené à zéro ; "
-                "elle ne correspond pas à une perte réellement observée. La correspondance "
-                "entre voitures et tarifs est indicative."
+                "Chiffre d'affaires : celui des retards (retards > 0, durée × prix journalier / 1 440) du type. "
+                "% des locations suivies : normé par le nombre de locations suivies du type. "
+                "% du chiffre d'affaires : impact normé par ce chiffre d'affaires. "
+                "Estimation ; les locations sans prix associé sont exclues et la correspondance voitures/tarifs est indicative."
             )
         else:
             st.warning("Impact indisponible : aucun prix associé aux locations terminées.")
-    taux = find_default_rate(delays, seuils)
-    thresholds = pd.DataFrame(
-        {"threshold": seuils, "percentile": [1 - taux[classe] for classe in CLASSES]},
-        index=pd.Index(CLASSES, name="checkin_type"),
-    )
     with droite:
-        afficher_graphique_retards(delays, thresholds)
-        st.caption("Lignes pointillées : seuils ; lignes en pointillés fins : moyennes.")
-        precedentes = delays.dropna(subset=["previous_ended_rental_id", "time_delta_with_previous_rental_in_minutes"])
-        st.subheader("Comparaison avec les locations précédentes")
-        st.caption("Locations terminées dont l'intervalle avec la location précédente est connu.")
-        for classe in CLASSES:
-            intervalles = precedentes.loc[precedentes["checkin_type"] == classe, "time_delta_with_previous_rental_in_minutes"]
-            n = int((intervalles < thresholds.loc[classe, "threshold"]).sum())
-            st.write(f"{classe.capitalize()} : {n} intervalle(s) sur {len(intervalles)} sous le seuil.")
+        afficher_graphique(affiche_retards(retards, seuils), "retards")
+        precedentes = retards.dropna(subset=["time_delta_with_next_rental_in_minutes"])
+        st.caption(
+            "Trait plein : moyenne ; pointillés : seuil. Intervalles avec la location suivante sous le seuil : "
+            + ", ".join(
+                f"{classe} {int((precedentes.loc[precedentes['checkin_type'] == classe, 'time_delta_with_next_rental_in_minutes'] < seuil).sum())}"
+                f" / {int((precedentes['checkin_type'] == classe).sum())}"
+                for classe, seuil in sorted(zip(CLASSES, seuils), key=lambda t: AFFICHAGE.index(t[0]))
+            )
+        )
+        afficher_graphique(plot_histo_delay_checkin_next_shifted(df_delays_merged_shifted), "suivies")
+        afficher_graphique(plot_histo_deltas_next(df_delays_merged_shifted), "deltas")
 
 
 def afficher_prediction(pricing, api_url):

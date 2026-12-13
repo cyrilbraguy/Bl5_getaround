@@ -33,7 +33,9 @@ sont calculés parmi les retards renseignés ; les égalités au seuil peuvent
 empêcher d'obtenir exactement un taux demandé.
 
 L'impact sur le chiffre d'affaires est une estimation : les retards positifs
-sont valorisés au prorata du prix journalier. Le CA potentiellement perdu
-valorise de même le temps bloqué par le seuil après chaque location terminée ;
-un seuil négatif est ramené à zéro. Les locations sans prix sont exclues de
+sont valorisés au prorata du prix journalier. Le tableau « Définition du
+threshold » (ordre `[connect, mobile]` pour `simulate_threshold`) pilote les
+histogrammes des locations suivies et l'impact sur le revenu : pour chaque
+location suivie dont le délai initial est inférieur au threshold, l'impact vaut
+threshold × prix journalier / 1 440. Les locations sans prix sont exclues de
 ces calculs, et la correspondance de prix reste une hypothèse de travail.

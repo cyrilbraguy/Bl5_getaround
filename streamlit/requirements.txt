@@ -1,5 +1,5 @@
-streamlit>=1.60
-pandas>=2.0
-plotly>=5.0
+streamlit>=1.68
+pandas>=2.3
+plotly>=6.0
 requests>=2.31,<3
-python-dotenv
+python-dotenv>=1.0
